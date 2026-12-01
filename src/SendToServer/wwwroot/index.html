@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SSH 파일 뷰어</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>SSH 파일 뷰어</h1>
+      <p id="server-info" class="muted">연결 정보를 불러오는 중...</p>
+    </div>
+    <div class="actions">
+      <span id="live-status" class="status status-wait">실시간 연결 중...</span>
+      <button id="refresh" type="button" class="button">새로고침</button>
+      <button id="logout" type="button" class="button ghost" hidden>로그아웃</button>
+    </div>
+  </header>
+
+  <main>
+    <nav id="breadcrumb" class="breadcrumb" aria-label="현재 경로"></nav>
+
+    <form id="path-form" class="path-form" autocomplete="off">
+      <label for="path-input" class="sr-only">원격 경로</label>
+      <input id="path-input" type="text" spellcheck="false" placeholder="/path/to/directory">
+      <button type="submit" class="button">이동</button>
+    </form>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section class="meta" aria-live="polite">
+      <span id="entry-count"></span>
+      <span id="updated-at"></span>
+    </section>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">이름</th>
+            <th scope="col">종류</th>
+            <th scope="col" class="num">크기</th>
+            <th scope="col">수정 시각</th>
+            <th scope="col">권한</th>
+          </tr>
+        </thead>
+        <tbody id="entries"></tbody>
+      </table>
+    </div>
+
+    <p id="empty" class="empty" hidden>표시할 파일이 없습니다.</p>
+    <p class="hint">디렉터리를 선택하면 이동합니다. 변경 사항은 자동으로 갱신됩니다.</p>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
