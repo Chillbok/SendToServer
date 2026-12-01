@@ -49,8 +49,15 @@ history unless the user asks.
 - `src/SendToServer/Program.cs` - startup, cookie auth, upload endpoint
 - `src/SendToServer/wwwroot/` - `index.html`, `app.js`, `style.css`
 - `tests/SendToServer.Tests/` - xUnit + `WebApplicationFactory`
-- `docs/` - design and plan documents (not loaded automatically)
-- `agent-plans/` - 계획 문서 및 Obsidian 볼트 설정 (not loaded automatically)
+- `docs/` - design documents (not loaded automatically)
+- `agent-plans/` - plan documents (not loaded automatically)
+
+## Plan documents
+
+All plan documents live in `agent-plans/`. Write new plans there, never
+in `docs/` or `.opencode/`. The folder is tracked by git and doubles as
+the notes folder of the Obsidian vault rooted at this repo, so link
+between documents with relative Markdown paths.
 
 ## Commands
 
