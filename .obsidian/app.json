@@ -1,0 +1,14 @@
+{
+  "alwaysUpdateLinks": true,
+  "newLinkFormat": "relative",
+  "useMarkdownLinks": true,
+  "showUnsupportedFiles": true,
+  "newFileLocation": "folder",
+  "newFileFolderPath": "agent-plans",
+  "userIgnoreFilters": [
+    "bin/",
+    "obj/",
+    "appsettings.Local.json",
+    ".env"
+  ]
+}

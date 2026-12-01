@@ -50,6 +50,7 @@ history unless the user asks.
 - `src/SendToServer/wwwroot/` - `index.html`, `app.js`, `style.css`
 - `tests/SendToServer.Tests/` - xUnit + `WebApplicationFactory`
 - `docs/` - design and plan documents (not loaded automatically)
+- `agent-plans/` - 계획 문서 및 Obsidian 볼트 설정 (not loaded automatically)
 
 ## Commands
 

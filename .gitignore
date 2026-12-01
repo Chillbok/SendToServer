@@ -18,3 +18,10 @@ appsettings.*.Local.json
 id_rsa
 id_ed25519
 .ssh/
+
+# Obsidian: keep portable config, drop per-machine state
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+.obsidian/cache
+.obsidian/plugins/*/data.json
+.trash/
