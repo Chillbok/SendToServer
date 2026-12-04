@@ -10,14 +10,16 @@ no JS build step. Dev on macOS, deploy target is Linux x64 only.
   and do not add a frontend toolchain (no npm, no bundler, no Blazor).
 - Both Safari and Chromium must work. Drag-and-drop is desktop-only;
   keep the `<input type="file">` click path working for iOS Safari.
-- Never trust `IFormFile.FileName`. Sanitize with `Path.GetFileName`,
-  reject `..`, strip control characters.
-- Upload limits live in two places and must change together:
-  `Kestrel:Limits:MaxRequestBodySize` and
-  `FormOptions.MultipartBodyLengthLimit`.
-- Write uploads to a `.part` file, then `File.Move` on completion.
-  Never leave a partial file at the final name.
-- Storage root, password hash, and SFTP settings come from config or
+- Never trust the browser-supplied file name. Keep only the last path
+  segment, reject `.`, `..`, control characters, and names longer than
+  255 UTF-8 bytes.
+- Upload limits live in `Viewer:MaxUploadBytes` and are enforced by the
+  per-request Kestrel limit plus `MultipartReader.BodyLengthLimit`. Do not
+  raise the global Kestrel limit for uploads.
+- Write uploads to a remote `.upload-<id>.part` file, then rename on
+  completion. Never leave a partial file at the final name; delete the
+  temporary file on failure or cancellation.
+- SFTP root, password hash, and SSH settings come from config or
   environment variables. No hardcoded paths or secrets.
 - Target filesystem is Linux: case-sensitive, `/` separators.
 
@@ -50,12 +52,12 @@ history unless the user asks.
 - `src/SendToServer/wwwroot/` - `index.html`, `app.js`, `style.css`
 - `tests/SendToServer.Tests/` - xUnit + `WebApplicationFactory`
 - `docs/` - design documents (not loaded automatically)
-- `agent-plans/` - plan documents (not loaded automatically)
+- `.opencode/plans/` - plan documents (not loaded automatically)
 
 ## Plan documents
 
-All plan documents live in `agent-plans/`. Write new plans there, never
-in `docs/` or `.opencode/`. The folder is tracked by git and doubles as
+All plan documents live in `.opencode/plans/`. Write new plans there, never
+in `docs/` or `agent-plans/`. The folder is tracked by git and doubles as
 the notes folder of the Obsidian vault rooted at this repo, so link
 between documents with relative Markdown paths.
 

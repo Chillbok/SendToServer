@@ -19,6 +19,8 @@ public sealed class ViewerFactory : WebApplicationFactory<Program>
 
     public FakeRemoteFileService Remote { get; } = new();
 
+    public FakeRemoteUploadService Upload { get; } = new();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
@@ -30,6 +32,8 @@ public sealed class ViewerFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<IRemoteFileService>();
             services.AddSingleton<IRemoteFileService>(Remote);
+            services.RemoveAll<IRemoteUploadService>();
+            services.AddSingleton<IRemoteUploadService>(Upload);
         });
     }
 }

@@ -72,4 +72,36 @@ public sealed class RemotePathTests
     {
         Assert.Throws<ArgumentException>(() => RemotePath.Combine("/srv", "a/b"));
     }
+
+    [Theory]
+    [InlineData("a.txt", "a.txt")]
+    [InlineData("sub/a.txt", "a.txt")]
+    [InlineData(@"C:\work\a.txt", "a.txt")]
+    [InlineData("../a.txt", "a.txt")]
+    [InlineData("한글 파일.zip", "한글 파일.zip")]
+    public void ValidateFileName_KeepsOnlyTheLastSegment(string input, string expected)
+    {
+        Assert.Equal(expected, RemotePath.ValidateFileName(input));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData(" a.txt")]
+    [InlineData("a.txt ")]
+    [InlineData("a\tb")]
+    [InlineData("a\0b")]
+    public void ValidateFileName_RejectsInvalidNames(string input)
+    {
+        Assert.Throws<PathEscapeException>(() => RemotePath.ValidateFileName(input));
+    }
+
+    [Fact]
+    public void ValidateFileName_RejectsNamesLongerThan255Bytes()
+    {
+        Assert.Equal(255, RemotePath.ValidateFileName(new string('a', 255)).Length);
+        Assert.Throws<PathEscapeException>(() => RemotePath.ValidateFileName(new string('a', 256)));
+        Assert.Throws<PathEscapeException>(() => RemotePath.ValidateFileName(new string('가', 86)));
+    }
 }

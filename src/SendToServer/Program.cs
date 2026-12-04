@@ -1,6 +1,9 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 using SendToServer.Auth;
 using SendToServer.Options;
 using SendToServer.Ssh;
@@ -10,7 +13,9 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.Configure<SshOptions>(builder.Configuration.GetSection("Ssh"));
 builder.Services.Configure<ViewerOptions>(builder.Configuration.GetSection("Viewer"));
 builder.Services.AddSingleton<IRemoteFileService, SftpRemoteFileService>();
+builder.Services.AddSingleton<IRemoteUploadService, SftpUploadService>();
 builder.Services.AddSingleton<ListingService>();
+builder.Services.AddSingleton<UploadService>();
 builder.Services.AddSingleton<ViewerAuth>();
 
 var app = builder.Build();
@@ -69,7 +74,7 @@ app.UseStaticFiles();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
-app.MapGet("/api/config", (IOptions<SshOptions> ssh, IOptions<ViewerOptions> viewer, ViewerAuth viewerAuth) =>
+app.MapGet("/api/config", (IOptions<SshOptions> ssh, IOptions<ViewerOptions> viewer, ViewerAuth viewerAuth, UploadService uploads) =>
 {
     try
     {
@@ -79,6 +84,7 @@ app.MapGet("/api/config", (IOptions<SshOptions> ssh, IOptions<ViewerOptions> vie
             host = ssh.Value.Host,
             authRequired = viewerAuth.Enabled,
             pollIntervalMs = Math.Clamp(viewer.Value.PollIntervalMs, 500, 60_000),
+            maxUploadBytes = uploads.MaxUploadBytes,
         });
     }
     catch (Exception ex)
@@ -99,6 +105,112 @@ app.MapGet("/api/list", async (string? path, ListingService listing, Cancellatio
     }
 });
 
+app.MapPost("/api/upload/check", async (UploadCheckRequest request, UploadService uploads, CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var conflicts = await uploads.CheckAsync(request.Path, request.Names, cancellationToken);
+        return Results.Ok(new { conflicts });
+    }
+    catch (Exception ex)
+    {
+        return ApiErrors.From(ex);
+    }
+});
+
+app.MapPost("/api/upload", async (
+    HttpContext context,
+    string? path,
+    string? onConflict,
+    string? targetName,
+    UploadService uploads,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var policy = UploadService.ParsePolicy(onConflict, targetName);
+        var maxBytes = uploads.MaxUploadBytes;
+
+        var sizeFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (sizeFeature is { IsReadOnly: false })
+        {
+            sizeFeature.MaxRequestBodySize = maxBytes + 1024 * 1024;
+        }
+
+        if (!MediaTypeHeaderValue.TryParse(context.Request.ContentType, out var mediaType) ||
+            !mediaType.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
+        }
+
+        var boundary = HeaderUtilities.RemoveQuotes(mediaType.Boundary).Value;
+        if (string.IsNullOrEmpty(boundary))
+        {
+            return Results.BadRequest(new { error = "multipart 경계(boundary)를 찾지 못했습니다." });
+        }
+
+        var reader = new MultipartReader(boundary, context.Request.Body)
+        {
+            BodyLengthLimit = maxBytes,
+            HeadersCountLimit = 8,
+            HeadersLengthLimit = 16 * 1024,
+        };
+
+        MultipartSection? section;
+        while ((section = await reader.ReadNextSectionAsync(cancellationToken)) is not null)
+        {
+            if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition) ||
+                !disposition.IsFileDisposition())
+            {
+                continue;
+            }
+
+            var fileName = disposition.FileNameStar.HasValue
+                ? disposition.FileNameStar.Value
+                : disposition.FileName.Value;
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return Results.BadRequest(new { error = "파일 이름이 없습니다." });
+            }
+
+            var result = await uploads.SaveAsync(path, fileName, policy, targetName, section.Body, cancellationToken);
+            return Results.Json(new { name = result.Name, size = result.Size }, statusCode: StatusCodes.Status201Created);
+        }
+
+        return Results.BadRequest(new { error = "업로드할 파일이 없습니다." });
+    }
+    catch (UploadConflictException conflict)
+    {
+        return Results.Json(
+            new { error = "같은 이름의 파일이 이미 있습니다.", conflict = conflict.Name },
+            statusCode: StatusCodes.Status409Conflict);
+    }
+    catch (UploadTooLargeException)
+    {
+        return Results.Json(
+            new { error = "파일이 최대 업로드 크기를 초과했습니다." },
+            statusCode: StatusCodes.Status413PayloadTooLarge);
+    }
+    catch (InvalidDataException ex) when (ex.Message.Contains("length limit", StringComparison.OrdinalIgnoreCase))
+    {
+        return Results.Json(
+            new { error = "파일이 최대 업로드 크기를 초과했습니다." },
+            statusCode: StatusCodes.Status413PayloadTooLarge);
+    }
+    catch (InvalidDataException)
+    {
+        return Results.BadRequest(new { error = "multipart 요청을 해석하지 못했습니다." });
+    }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        return Results.Empty;
+    }
+    catch (Exception ex)
+    {
+        return ApiErrors.From(ex);
+    }
+});
+
 app.MapPost("/api/login", async (HttpContext context, LoginRequest request, ViewerAuth viewerAuth) =>
 {
     if (!viewerAuth.Enabled) return Results.NoContent();
@@ -112,7 +224,7 @@ app.MapPost("/api/login", async (HttpContext context, LoginRequest request, View
     context.Response.Cookies.Append(ViewerAuth.CookieName, viewerAuth.IssueToken()!, new CookieOptions
     {
         HttpOnly = true,
-        SameSite = SameSiteMode.Lax,
+        SameSite = Microsoft.AspNetCore.Http.SameSiteMode.Lax,
         Secure = context.Request.IsHttps,
         Path = "/",
         MaxAge = TimeSpan.FromDays(7),
@@ -224,6 +336,10 @@ internal static class ApiErrors
     {
         PathEscapeException or ArgumentException =>
             Results.BadRequest(new { error = "허용되지 않은 경로입니다." }),
+        UploadConflictException conflict =>
+            Results.Json(new { error = "같은 이름의 파일이 이미 있습니다.", conflict = conflict.Name }, statusCode: StatusCodes.Status409Conflict),
+        UploadTooLargeException or InvalidDataException =>
+            Results.Json(new { error = "파일이 최대 업로드 크기를 초과했습니다." }, statusCode: StatusCodes.Status413PayloadTooLarge),
         SshNotConfiguredException notConfigured =>
             Results.Json(new { error = notConfigured.Message }, statusCode: StatusCodes.Status503ServiceUnavailable),
         RemoteFileException remote =>
@@ -234,6 +350,8 @@ internal static class ApiErrors
     public static string MessageFor(Exception exception) => exception switch
     {
         PathEscapeException or ArgumentException => "허용되지 않은 경로입니다.",
+        UploadConflictException conflict => $"같은 이름의 파일이 이미 있습니다: {conflict.Name}",
+        UploadTooLargeException => "파일이 최대 업로드 크기를 초과했습니다.",
         SshNotConfiguredException notConfigured => notConfigured.Message,
         RemoteFileException remote => remote.Message,
         _ => "서버에서 요청을 처리하지 못했습니다.",

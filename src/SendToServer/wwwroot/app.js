@@ -7,6 +7,13 @@
     authRequired: false,
     source: null,
     loadSequence: 0,
+    maxUploadBytes: 0,
+  };
+
+  var uploadState = {
+    items: [],
+    active: false,
+    sequence: 0,
   };
 
   var elements = {
@@ -22,6 +29,14 @@
     empty: document.getElementById("empty"),
     refresh: document.getElementById("refresh"),
     logout: document.getElementById("logout"),
+    pickFiles: document.getElementById("pick-files"),
+    fileInput: document.getElementById("file-input"),
+    uploadPanel: document.getElementById("upload-panel"),
+    uploadList: document.getElementById("upload-list"),
+    uploadSummary: document.getElementById("upload-summary"),
+    clearUploads: document.getElementById("clear-uploads"),
+    dropOverlay: document.getElementById("drop-overlay"),
+    tableWrap: document.getElementById("table-wrap"),
   };
 
   var timeFormatter = new Intl.DateTimeFormat("ko-KR", {
@@ -277,6 +292,388 @@
     elements.updatedAt.textContent = "마지막 갱신 " + new Date().toLocaleTimeString("ko-KR", { hour12: false });
   }
 
+  function enqueueFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (files.length === 0) return;
+    if (!state.path) {
+      showError("경로를 먼저 불러온 뒤 다시 시도하세요.");
+      return;
+    }
+
+    files.forEach(function (file) {
+      uploadState.items.push({
+        id: "u" + (++uploadState.sequence),
+        file: file,
+        dir: state.path,
+        status: "pending",
+        policy: null,
+        targetName: null,
+        savedName: null,
+        sent: 0,
+        total: file.size,
+        message: "",
+        xhr: null,
+      });
+    });
+
+    clearError();
+    renderUploads();
+    pumpUploads();
+  }
+
+  function isFinished(item) {
+    return item.status === "done" || item.status === "skipped" || item.status === "error";
+  }
+
+  function uploadPercent(item) {
+    if (!item.total) return item.status === "done" ? 100 : 0;
+    return Math.min(100, Math.floor((item.sent / item.total) * 100));
+  }
+
+  function uploadStatusText(item) {
+    if (item.status === "pending") return "대기 중";
+    if (item.status === "checking") return "이름 확인 중";
+    if (item.status === "uploading") return uploadPercent(item) + "%";
+    if (item.status === "saving") return "원격 저장 중";
+    if (item.status === "conflict") return "이름 충돌";
+    if (item.status === "done") return (item.savedName || item.file.name) + " 완료";
+    if (item.status === "skipped") return "전송 안 함";
+    return "실패";
+  }
+
+  function renderUploads() {
+    var items = uploadState.items;
+    elements.uploadPanel.hidden = items.length === 0;
+    var finished = items.filter(isFinished).length;
+    elements.uploadSummary.textContent = items.length
+      ? finished + " / " + items.length + " 완료"
+      : "";
+    elements.clearUploads.hidden = !items.some(isFinished);
+
+    var fragment = document.createDocumentFragment();
+    items.forEach(function (item) {
+      fragment.appendChild(renderUploadItem(item));
+    });
+    elements.uploadList.replaceChildren(fragment);
+  }
+
+  function renderUploadItem(item) {
+    var row = document.createElement("div");
+    row.className = "upload-item upload-" + item.status;
+    row.setAttribute("data-id", item.id);
+
+    var head = document.createElement("div");
+    head.className = "upload-title";
+
+    var name = document.createElement("span");
+    name.className = "upload-name";
+    name.textContent = item.file.name;
+    head.appendChild(name);
+
+    var size = document.createElement("span");
+    size.className = "muted";
+    size.textContent = formatSize(item.total);
+    head.appendChild(size);
+
+    var status = document.createElement("span");
+    status.className = "upload-state";
+    status.textContent = uploadStatusText(item);
+    head.appendChild(status);
+    row.appendChild(head);
+
+    if (item.status === "uploading" || item.status === "saving" || item.status === "done") {
+      var progress = document.createElement("div");
+      progress.className = "progress";
+      var bar = document.createElement("span");
+      bar.style.width = uploadPercent(item) + "%";
+      progress.appendChild(bar);
+      row.appendChild(progress);
+    }
+
+    if (item.message) {
+      var message = document.createElement("p");
+      message.className = item.status === "conflict" ? "upload-note" : "upload-note error-note";
+      message.textContent = item.message;
+      row.appendChild(message);
+    }
+
+    if (item.status === "conflict") {
+      row.appendChild(renderConflictControls(item));
+    }
+
+    return row;
+  }
+
+  function renderConflictControls(item) {
+    var box = document.createElement("div");
+    box.className = "conflict-box";
+
+    var actions = document.createElement("div");
+    actions.className = "upload-actions";
+
+    actions.appendChild(makeButton("덮어쓰기", function () {
+      resolveConflict(item, "overwrite", null);
+    }));
+    actions.appendChild(makeButton("자동 이름", function () {
+      resolveConflict(item, "autoRename", null);
+    }));
+    actions.appendChild(makeButton("전송 안 함", function () {
+      item.status = "skipped";
+      item.message = "";
+      renderUploads();
+      pumpUploads();
+    }));
+
+    var newName = document.createElement("div");
+    newName.className = "new-name";
+    var input = document.createElement("input");
+    input.type = "text";
+    input.value = item.targetName || item.file.name;
+    input.setAttribute("aria-label", "새 파일 이름");
+    var apply = makeButton("새 이름으로 전송", function () {
+      var value = input.value.trim();
+      if (!value) {
+        input.focus();
+        return;
+      }
+      resolveConflict(item, "reject", value);
+    });
+    newName.appendChild(input);
+    newName.appendChild(apply);
+
+    box.appendChild(actions);
+    box.appendChild(newName);
+    return box;
+  }
+
+  function makeButton(label, handler) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "button ghost small";
+    button.textContent = label;
+    button.addEventListener("click", handler);
+    return button;
+  }
+
+  function resolveConflict(item, policy, targetName) {
+    item.policy = policy;
+    item.targetName = targetName;
+    item.message = "";
+    item.status = "pending";
+    renderUploads();
+    pumpUploads();
+  }
+
+  function pumpUploads() {
+    if (uploadState.active) return;
+    var next = uploadState.items.filter(function (item) {
+      return item.status === "pending";
+    })[0];
+    if (!next) return;
+
+    uploadState.active = true;
+    prepareUpload(next).then(function () {
+      uploadState.active = false;
+      renderUploads();
+      pumpUploads();
+    }, function (error) {
+      uploadState.active = false;
+      next.status = "error";
+      next.message = (error && error.message) || "업로드에 실패했습니다.";
+      renderUploads();
+      pumpUploads();
+    });
+  }
+
+  function prepareUpload(item) {
+    if (state.maxUploadBytes > 0 && item.total > state.maxUploadBytes) {
+      item.status = "error";
+      item.message = "최대 업로드 크기(" + formatSize(state.maxUploadBytes) + ")를 초과했습니다.";
+      return Promise.resolve();
+    }
+
+    if (item.policy) {
+      return startUpload(item);
+    }
+
+    item.status = "checking";
+    renderUploads();
+
+    return checkConflicts(item.dir, [item.file.name])
+      .then(function (conflicts) {
+        if (conflicts.indexOf(item.file.name) !== -1) {
+          item.status = "conflict";
+          item.message = "같은 이름의 파일이 이미 있습니다. 처리 방법을 선택하세요.";
+          return;
+        }
+        return startUpload(item);
+      })
+      .catch(function (error) {
+        item.status = "error";
+        item.message = error.message || "이름 확인에 실패했습니다.";
+      });
+  }
+
+  function checkConflicts(directory, names) {
+    return fetch("/api/upload/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ path: directory, names: names }),
+    }).then(function (response) {
+      if (response.status === 401) {
+        window.location.href = "/login.html";
+        return [];
+      }
+      return response.json().catch(function () { return {}; }).then(function (body) {
+        if (!response.ok) {
+          throw new Error((body && body.error) || "이름 확인에 실패했습니다.");
+        }
+        return body.conflicts || [];
+      });
+    });
+  }
+
+  function startUpload(item) {
+    item.status = "uploading";
+    item.sent = 0;
+    item.message = "";
+    renderUploads();
+
+    var form = new FormData();
+    form.append("file", item.file, item.file.name);
+
+    var query = "path=" + encodeURIComponent(item.dir);
+    if (item.policy === "overwrite") query += "&onConflict=overwrite";
+    else if (item.policy === "autoRename") query += "&onConflict=autoRename";
+    if (item.targetName) query += "&targetName=" + encodeURIComponent(item.targetName);
+
+    return new Promise(function (resolve) {
+      var xhr = new XMLHttpRequest();
+      item.xhr = xhr;
+      xhr.open("POST", "/api/upload?" + query);
+
+      xhr.upload.onprogress = function (event) {
+        if (!event.lengthComputable) return;
+        item.sent = event.loaded;
+        updateUploadRow(item);
+      };
+
+      xhr.upload.onload = function () {
+        item.status = "saving";
+        item.sent = item.total;
+        updateUploadRow(item);
+      };
+
+      xhr.onload = function () {
+        var body = null;
+        try { body = JSON.parse(xhr.responseText); } catch (error) { body = null; }
+
+        if (xhr.status === 201) {
+          item.status = "done";
+          item.savedName = (body && body.name) || item.file.name;
+          item.sent = item.total;
+          if (item.dir === state.path) load(state.path);
+        } else if (xhr.status === 401) {
+          window.location.href = "/login.html";
+        } else if (xhr.status === 409) {
+          item.status = "conflict";
+          item.message = "같은 이름의 파일이 이미 있습니다. 처리 방법을 선택하세요.";
+        } else if (xhr.status === 413) {
+          item.status = "error";
+          item.message = "파일이 최대 업로드 크기를 초과했습니다.";
+        } else {
+          item.status = "error";
+          item.message = (body && body.error) || "업로드에 실패했습니다.";
+        }
+      };
+
+      xhr.onerror = function () {
+        item.status = "error";
+        item.message = "서버에 연결할 수 없습니다.";
+      };
+
+      xhr.onloadend = function () {
+        item.xhr = null;
+        resolve();
+      };
+
+      xhr.send(form);
+    });
+  }
+
+  function updateUploadRow(item) {
+    if (!elements.uploadList) return;
+    var row = elements.uploadList.querySelector('[data-id="' + item.id + '"]');
+    if (!row) return;
+
+    var bar = row.querySelector(".progress span");
+    if (bar) bar.style.width = uploadPercent(item) + "%";
+
+    var status = row.querySelector(".upload-state");
+    if (status) status.textContent = uploadStatusText(item);
+  }
+
+  function hasFiles(event) {
+    var types = event.dataTransfer && event.dataTransfer.types;
+    if (!types) return false;
+    return Array.prototype.indexOf.call(types, "Files") !== -1;
+  }
+
+  var dragDepth = 0;
+
+  function showDropOverlay() {
+    elements.dropOverlay.hidden = false;
+    elements.tableWrap.classList.add("drop-active");
+  }
+
+  function hideDropOverlay() {
+    dragDepth = 0;
+    elements.dropOverlay.hidden = true;
+    elements.tableWrap.classList.remove("drop-active");
+  }
+
+  elements.pickFiles.addEventListener("click", function () {
+    elements.fileInput.click();
+  });
+
+  elements.fileInput.addEventListener("change", function () {
+    enqueueFiles(elements.fileInput.files);
+    elements.fileInput.value = "";
+  });
+
+  elements.clearUploads.addEventListener("click", function () {
+    uploadState.items = uploadState.items.filter(function (item) {
+      return !isFinished(item);
+    });
+    renderUploads();
+  });
+
+  window.addEventListener("dragenter", function (event) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    showDropOverlay();
+  });
+
+  window.addEventListener("dragover", function (event) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+
+  window.addEventListener("dragleave", function (event) {
+    if (!hasFiles(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) hideDropOverlay();
+  });
+
+  window.addEventListener("drop", function (event) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    hideDropOverlay();
+    enqueueFiles(event.dataTransfer.files);
+  });
+
   function startupPath() {
     var requested = new URLSearchParams(window.location.search).get("path");
     return requested && requested.charAt(0) === "/" ? requested : state.root;
@@ -324,6 +721,7 @@
       state.root = config.root;
       state.host = config.host;
       state.authRequired = config.authRequired;
+      state.maxUploadBytes = config.maxUploadBytes || 0;
       elements.logout.hidden = !config.authRequired;
       elements.pathInput.placeholder = config.root;
       navigate(startupPath(), false);

@@ -14,4 +14,7 @@ public sealed class ViewerOptions
 
     /// <summary>Directory poll interval used for live (SSE) updates.</summary>
     public int PollIntervalMs { get; set; } = 2000;
+
+    /// <summary>Largest single file the browser may upload, in bytes.</summary>
+    public long MaxUploadBytes { get; set; } = 8L * 1024 * 1024 * 1024;
 }

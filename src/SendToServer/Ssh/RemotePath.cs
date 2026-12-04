@@ -104,6 +104,43 @@ public static class RemotePath
         return directory == "/" ? "/" + name : directory + "/" + name;
     }
 
+    /// <summary>
+    /// Returns a safe single path segment for an uploaded file. Browsers may send
+    /// a full client path, so only the last segment is kept.
+    /// </summary>
+    public static string ValidateFileName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) throw new PathEscapeException("file name is empty");
+
+        var normalized = name.Replace('\\', '/');
+        var leaf = normalized[(normalized.LastIndexOf('/') + 1)..];
+
+        if (leaf.Length == 0 || leaf == "." || leaf == "..")
+        {
+            throw new PathEscapeException("invalid file name");
+        }
+
+        foreach (var ch in leaf)
+        {
+            if (ch == '\0' || char.IsControl(ch))
+            {
+                throw new PathEscapeException("file name contains a control character");
+            }
+        }
+
+        if (!string.Equals(leaf, leaf.Trim(), StringComparison.Ordinal))
+        {
+            throw new PathEscapeException("file name has leading or trailing whitespace");
+        }
+
+        if (Encoding.UTF8.GetByteCount(leaf) > 255)
+        {
+            throw new PathEscapeException("file name is too long");
+        }
+
+        return leaf;
+    }
+
     public static string SanitizeForLog(string value)
     {
         var builder = new StringBuilder(value.Length);

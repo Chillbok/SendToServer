@@ -78,7 +78,7 @@ public sealed class SftpRemoteFileService : IRemoteFileService, IAsyncDisposable
         if (_client is { IsConnected: true }) return _client;
         Disconnect();
 
-        var info = BuildConnectionInfo();
+        var info = SshConnectionFactory.Create(_options);
         var client = new SftpClient(info)
         {
             OperationTimeout = TimeSpan.FromSeconds(Math.Max(1, _options.OperationTimeoutSeconds)),
@@ -99,42 +99,6 @@ public sealed class SftpRemoteFileService : IRemoteFileService, IAsyncDisposable
         _client = client;
         _logger.LogInformation("SSH connection established to {User}@{Host}:{Port}", _options.Username, _options.Host, _options.Port);
         return client;
-    }
-
-    private Renci.SshNet.ConnectionInfo BuildConnectionInfo()
-    {
-        var methods = new List<AuthenticationMethod>();
-
-        if (!string.IsNullOrWhiteSpace(_options.PrivateKeyPath))
-        {
-            try
-            {
-                var key = string.IsNullOrEmpty(_options.PrivateKeyPassphrase)
-                    ? new PrivateKeyFile(_options.PrivateKeyPath)
-                    : new PrivateKeyFile(_options.PrivateKeyPath, _options.PrivateKeyPassphrase);
-                methods.Add(new PrivateKeyAuthenticationMethod(_options.Username, key));
-            }
-            catch (Exception ex)
-            {
-                throw new RemoteFileException("SSH 개인 키를 읽지 못했습니다. SSH__PRIVATEKEYPATH 경로를 확인하세요.", ex);
-            }
-        }
-
-        if (!string.IsNullOrEmpty(_options.Password))
-        {
-            methods.Add(new PasswordAuthenticationMethod(_options.Username, _options.Password));
-        }
-
-        if (methods.Count == 0) throw new SshNotConfiguredException();
-
-        return new Renci.SshNet.ConnectionInfo(
-            _options.Host,
-            _options.Port <= 0 ? 22 : _options.Port,
-            _options.Username,
-            methods.ToArray())
-        {
-            Timeout = TimeSpan.FromSeconds(Math.Max(1, _options.ConnectTimeoutSeconds)),
-        };
     }
 
     private static string FormatPermissions(ISftpFile file)

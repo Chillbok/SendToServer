@@ -38,6 +38,7 @@ public sealed class ListingService
         var remoteEntries = await _remote.ListAsync(path, cancellationToken);
 
         var entries = remoteEntries
+            .Where(entry => !UploadService.IsTempName(entry.Name))
             .Select(entry => new EntryDto(
                 entry.Name,
                 RemotePath.Resolve(root, entry.FullPath),
